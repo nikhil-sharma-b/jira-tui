@@ -438,12 +438,12 @@ and so survive anything tmux does. The overlay has a fixed size, so it is simply
 on resize, where an inline image would have to survive scrolling. The `images` setting
 picks the renderer (`auto`, `halfblocks`, `kitty`, `sixel`, `off`).
 
-In kitty and ghostty the overlay draws the image at full resolution with the kitty
+In kitty, ghostty and Rex the overlay draws the image at full resolution with the kitty
 graphics protocol and Unicode placeholders: the image is sent once (through tmux's
 passthrough inside tmux), and the cells it covers are written as placeholder characters,
 which tmux keeps as ordinary cell content through redraws, window switches and
 reattaches. `auto` picks it when the terminal answers a graphics query (inside tmux, when
-tmux reports the client as kitty or ghostty); without tmux's `allow-passthrough` it falls
+tmux reports the client as kitty, ghostty or Rex); without tmux's `allow-passthrough` it falls
 back to half-blocks and says so, while an explicit `kitty` reports the error. Closing the
 overlay deletes the image from the terminal.
 

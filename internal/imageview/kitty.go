@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Kitty speaks the kitty graphics protocol for one image, which kitty and
-// ghostty draw at the screen's own resolution.
+// Kitty speaks the kitty graphics protocol for one image, which kitty,
+// ghostty and Rex draw at the screen's own resolution.
 //
 // The image is shown through Unicode placeholders rather than placed at the
 // cursor: it is sent once, then every cell it covers is written as U+10EEEE

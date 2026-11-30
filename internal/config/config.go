@@ -71,8 +71,8 @@ type Config struct {
 
 	// Images picks how p previews an image. "halfblocks" draws it in
 	// truecolor half-block cells, which works in any terminal; "kitty" sends
-	// it at full resolution over the kitty graphics protocol (kitty, ghostty),
-	// through tmux too when its allow-passthrough is on; "sixel" sends it at
+	// it at full resolution over the kitty graphics protocol (kitty, ghostty,
+	// Rex), through tmux too when its allow-passthrough is on; "sixel" sends it at
 	// full resolution as sixel (foot, and tmux built with sixel); "auto"
 	// picks kitty when the terminal answers for it, else sixel when it
 	// reports that, else half-blocks; "off" turns p off. Attachments open in
