@@ -260,6 +260,27 @@ func TestAutoInATerminalWithoutKittyGraphicsDrawsHalfBlocksQuietly(t *testing.T)
 	}
 }
 
+func TestTmuxClientNamesOfKittyTerminals(t *testing.T) {
+	for name, want := range map[string]bool{
+		"xterm-kitty":          true,
+		"kitty 0.39.1":         true,
+		"xterm-ghostty":        true,
+		"ghostty 1.2.0":        true,
+		"rex 0.1.0-preview.25": true,
+		"xterm-rex":            true,
+		"xterm-256color":       false,
+		"tmux-256color":        false,
+		"foot":                 false,
+		"WezTerm 20240203":     false,
+		"xterm-rexx":           false,
+		"":                     false,
+	} {
+		if got := ui.KittyTerminal(name); got != want {
+			t.Errorf("KittyTerminal(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestHalfblocksSettingIgnoresAKittyTerminal(t *testing.T) {
 	h, log := kittyHarness(t, config.ImagesHalfblocks, ui.Terminal{Kitty: true})
 	onAttachment(h, 1)

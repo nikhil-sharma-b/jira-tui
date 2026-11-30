@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/term"
+	"github.com/muesli/cancelreader"
 	"github.com/nikhil-sharma-b/jira-tui/internal/config"
 	"github.com/nikhil-sharma-b/jira-tui/internal/imageview"
 )
@@ -187,10 +188,13 @@ func drawsPlaceholders(getenv func(string) string) bool {
 }
 
 // kittyTerminal is a terminal name, as TERM or as it reports its version,
-// of one that speaks kitty graphics with Unicode placeholders.
+// of one that speaks kitty graphics with Unicode placeholders. Rex reports
+// its version as "rex <version>", and is TERM xterm-rex where its terminfo
+// entry is installed, though often still xterm-256color.
 func kittyTerminal(name string) bool {
 	name = strings.ToLower(name)
-	return strings.Contains(name, "kitty") || strings.Contains(name, "ghostty")
+	return strings.Contains(name, "kitty") || strings.Contains(name, "ghostty") ||
+		name == "xterm-rex" || name == "rex" || strings.HasPrefix(name, "rex ")
 }
 
 // probeTimeout is how long a terminal has to answer. Every terminal answers
@@ -202,6 +206,10 @@ const probeTimeout = time.Second
 // controlling terminal in raw mode so it is not echoed and arrives without
 // waiting for Enter. A terminal that cannot be asked draws nothing but
 // half-blocks.
+//
+// The read is bounded by cancelling it, not by a deadline: macOS cannot put a
+// deadline on a terminal device, so there a deadline fails before anything
+// is asked, and every terminal would draw half-blocks.
 func queryTerminal(kitty bool) imageview.Answers {
 	var none imageview.Answers
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
@@ -209,25 +217,23 @@ func queryTerminal(kitty bool) imageview.Answers {
 		return none
 	}
 	defer tty.Close()
-	// Without a deadline a terminal that never answers would hang startup.
-	if tty.SetReadDeadline(time.Now().Add(probeTimeout)) != nil {
-		return none
-	}
-	// The descriptor is borrowed through SyscallConn, not Fd: Fd puts the
-	// file back in blocking mode, and the deadline with it out of action.
-	conn, err := tty.SyscallConn()
+	state, err := term.MakeRaw(tty.Fd())
 	if err != nil {
 		return none
 	}
-	var state *term.State
-	if err := conn.Control(func(fd uintptr) { state, err = term.MakeRaw(fd) }); err != nil || state == nil {
+	defer term.Restore(tty.Fd(), state)
+	r, err := cancelreader.NewReader(tty)
+	if err != nil {
 		return none
 	}
-	defer conn.Control(func(fd uintptr) { term.Restore(fd, state) })
+	defer r.Close()
 	if _, err := tty.WriteString(imageview.Query(kitty)); err != nil {
 		return none
 	}
-	a, _ := imageview.ReadAnswers(tty)
+	// Without a bound a terminal that never answers would hang startup.
+	timer := time.AfterFunc(probeTimeout, func() { r.Cancel() })
+	defer timer.Stop()
+	a, _ := imageview.ReadAnswers(r)
 	return a
 }
 
