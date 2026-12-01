@@ -969,6 +969,9 @@ func (m *Model) wantsMore() bool {
 
 func (m *Model) handleFields(msg fieldsMsg) tea.Cmd {
 	if msg.err != nil {
+		// An item held for the metadata is read without it, rather than not
+		// at all: its sprint is the only thing the metadata was wanted for.
+		held := m.detail.useFields(m.client, m.detail.sprintField)
 		if jira.IsOffline(msg.err) {
 			m.offline = true
 		}
@@ -976,12 +979,12 @@ func (m *Model) handleFields(msg fieldsMsg) tea.Cmd {
 			// A failed revalidation of metadata we already have is not worth a
 			// status line: the columns on screen are still usable, and the
 			// search that matters reports its own failure.
-			return nil
+			return held
 		}
 		// Metadata we could not fetch is a transient failure, not a broken
 		// config: say so, leave the UI up, and let R try again.
 		m.loading, m.status = false, msg.err
-		return nil
+		return held
 	}
 	m.offline = false
 	columns, err := ResolveColumns(m.cfg.Columns, msg.fields)
@@ -994,19 +997,20 @@ func (m *Model) handleFields(msg fieldsMsg) tea.Cmd {
 	}
 	before, asked := m.columns, m.searchFields()
 	m.columns, m.rankField = columns, RankField(msg.fields)
+	held := m.detail.useFields(m.client, SprintField(msg.fields))
 	m.store.putFields(msg.fields)
 	if before == nil {
-		return m.loadPage()
+		return tea.Batch(m.loadPage(), held)
 	}
 	if slices.Equal(asked, m.searchFields()) {
 		// The cached columns were right, so the search already in flight is
 		// asking for the correct fields and nothing needs re-requesting.
-		return nil
+		return held
 	}
 	// The site's fields moved under the cached ones, so what was asked for is
 	// not what is wanted.
 	m.list.rows = m.rows()
-	return m.fetchPage("")
+	return tea.Batch(m.fetchPage(""), held)
 }
 
 func (m *Model) handlePage(msg pageMsg) tea.Cmd {

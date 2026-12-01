@@ -173,13 +173,14 @@ func (m *Model) handleCachedFields(msg cachedFieldsMsg) tea.Cmd {
 		return m.fetchFields()
 	}
 	m.columns, m.rankField = columns, RankField(msg.fields)
+	held := m.detail.useFields(m.client, SprintField(msg.fields))
 	if msg.fresh {
-		return m.loadPage()
+		return tea.Batch(m.loadPage(), held)
 	}
 	// The search does not wait for the metadata to be revalidated: the cached
 	// columns are good enough to ask with, and a field set that turns out to
 	// have moved re-runs it.
-	return tea.Batch(m.loadPage(), m.fetchFields())
+	return tea.Batch(m.loadPage(), m.fetchFields(), held)
 }
 
 // handleCachedPage renders a cached result set, and revalidates underneath it

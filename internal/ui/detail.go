@@ -125,6 +125,14 @@ type detailPane struct {
 	rereading bool
 	keptTop   int
 	keptTops  [tabCount]int
+	// sprintField is the site's Sprint field. It is a custom field with an id
+	// of its own on every site, so it is only known once the field metadata
+	// has arrived; fieldsKnown says it has, or that it failed to. Until then
+	// the item's own read is held, with issueHeld set, so that a session
+	// pinned to an item at startup still asks for its sprint.
+	sprintField string
+	fieldsKnown bool
+	issueHeld   bool
 }
 
 func (d *detailPane) fetch(client jira.Client, key string) []tea.Cmd {
@@ -142,17 +150,44 @@ func (d *detailPane) fetch(client jira.Client, key string) []tea.Cmd {
 	request := d.request
 	ctx, cancel := context.WithCancel(context.Background())
 	d.ctx, d.cancel = ctx, cancel
-	fields := append([]string(nil), detailFields...)
-	return []tea.Cmd{
-		func() tea.Msg {
-			issue, err := client.Issue(ctx, key, fields)
-			return detailMsg{request: request, issue: issue, err: err}
-		},
-		func() tea.Msg {
-			comments, err := client.Comments(ctx, key)
-			return commentsMsg{request: request, comments: comments, err: err}
-		},
+	comments := func() tea.Msg {
+		comments, err := client.Comments(ctx, key)
+		return commentsMsg{request: request, comments: comments, err: err}
 	}
+	d.issueHeld = !d.fieldsKnown
+	if d.issueHeld {
+		return []tea.Cmd{comments}
+	}
+	return []tea.Cmd{d.fetchIssue(client), comments}
+}
+
+// fetchIssue reads the open item itself: the fields every tab shows, and its
+// sprint when the site has a Sprint field.
+func (d *detailPane) fetchIssue(client jira.Client) tea.Cmd {
+	request, key, ctx := d.request, d.key, d.ctx
+	fields := append([]string(nil), detailFields...)
+	if d.sprintField != "" {
+		fields = append(fields, d.sprintField)
+	}
+	return func() tea.Msg {
+		issue, err := client.Issue(ctx, key, fields)
+		return detailMsg{request: request, issue: issue, err: err}
+	}
+}
+
+// useFields takes the site's Sprint field once the field metadata is in, or
+// the one already known when the metadata could not be fetched, and sends the
+// item's read if it was held waiting for either.
+func (d *detailPane) useFields(client jira.Client, sprintField string) tea.Cmd {
+	d.sprintField, d.fieldsKnown = sprintField, true
+	if !d.issueHeld {
+		return nil
+	}
+	d.issueHeld = false
+	if !d.loading || d.cancel == nil {
+		return nil
+	}
+	return d.fetchIssue(client)
 }
 
 // reread fetches the open item again without leaving the place the user was
@@ -202,6 +237,7 @@ func (d *detailPane) selectionMoved() {
 	d.cancelFetch()
 	d.request++
 	d.loading, d.commentsLoading, d.childrenLoading = false, false, false
+	d.issueHeld = false
 	d.rereading = false
 	d.err = errors.New("detail fetch cancelled because the selection moved")
 	d.comments, d.commentsErr = nil, nil
@@ -384,10 +420,17 @@ func (d *detailPane) renderDetails() []string {
 		{"Priority", priorityName(i.Priority)},
 		{"Type", valueOr(i.Type, "None")},
 		{"Parent", parentName(i.Parent)},
+	}
+	if d.sprintField != "" {
+		if sprint := sprintName(i.Raw[d.sprintField]); sprint != "" {
+			fields = append(fields, [2]string{"Sprint", sprint})
+		}
+	}
+	fields = append(fields, [][2]string{
 		{"Labels", labels(i.Labels)},
 		{"Created", ticketTimestamp(i.Created)},
 		{"Updated", ticketTimestamp(i.Updated)},
-	}
+	}...)
 	var lines []string
 	for _, field := range fields {
 		lines = append(lines, wrapDetailLine(fieldLabelStyle.Render(field[0]+":")+" "+field[1], d.width)...)
@@ -617,6 +660,43 @@ func (d *detailPane) selectableRelatedItem(index int, key, summary string, statu
 	lines := indentedLines(marker, name+" "+summary, d.width)
 	meta := stateStyle.Render(valueOr(status.Name, "None")) + " · " + kindStyle.Render(valueOr(kind, "None"))
 	return append(lines, indentedLines("  ", meta, d.width)...)
+}
+
+// sprintName is the sprint an item is in, from the Sprint field's value: a
+// list of every sprint the item has been in, closed ones included. The one
+// that is not closed is the sprint it is in now; an item that is in none of
+// those was last in the latest closed one, which is named as closed. A sprint
+// still to start is named as future. It is empty when the item has never been
+// in a sprint.
+func sprintName(value any) string {
+	sprints, _ := value.([]any)
+	var current, closed map[string]any
+	for _, entry := range sprints {
+		sprint, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := sprint["name"].(string); strings.TrimSpace(name) == "" {
+			continue
+		}
+		if state, _ := sprint["state"].(string); strings.EqualFold(state, "closed") {
+			closed = sprint
+		} else {
+			current = sprint
+		}
+	}
+	if current == nil {
+		current = closed
+	}
+	if current == nil {
+		return ""
+	}
+	name, _ := current["name"].(string)
+	state, _ := current["state"].(string)
+	if state == "" || strings.EqualFold(state, "active") {
+		return name
+	}
+	return name + " " + noteStyle.Render("("+strings.ToLower(state)+")")
 }
 
 // relatedItem is how another work item is written wherever one is referred to:
@@ -889,7 +969,9 @@ func (d *detailPane) visibleTabs(tabs []detailTab, gap int) (int, int) {
 func (d *detailPane) close() {
 	d.cancelFetch()
 	request, tab := d.request+1, d.tab
-	*d = detailPane{request: request, tab: tab, hit: -1}
+	// The Sprint field belongs to the site rather than to the item, so it
+	// outlives the item it was learned while reading.
+	*d = detailPane{request: request, tab: tab, hit: -1, sprintField: d.sprintField, fieldsKnown: d.fieldsKnown}
 }
 
 func fitWidth(s string, width int) string {
