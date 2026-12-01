@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/nikhil-sharma-b/jira-tui/internal/config"
 	"github.com/nikhil-sharma-b/jira-tui/internal/jira"
+	"github.com/nikhil-sharma-b/jira-tui/internal/ui"
 )
 
 func detailedIssue() jira.Issue {
@@ -772,5 +773,136 @@ func TestReloadKeepsTheTabAndScrollPosition(t *testing.T) {
 	}
 	if after := d.view(); after != before {
 		t.Errorf("the reload moved the pane.\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// sprintField is the Sprint field's id in siteFields. Sites each give it an id
+// of their own, which is why the detail pane learns it from the metadata.
+const sprintField = "customfield_10020"
+
+func sprint(name, state string) map[string]any {
+	return map[string]any{"id": 1.0, "name": name, "state": state, "boardId": 84.0}
+}
+
+// detailsBody opens the item and turns to the Details tab, returning what the
+// pane shows below the tab strip.
+func detailsBody(t *testing.T, client *fakeClient) string {
+	t.Helper()
+	d := newDriver(t, client, testConfig(t, nil))
+	d.send(tea.WindowSizeMsg{Width: 110, Height: 30})
+	d.keys("enter", "]")
+	return strings.Join(d.lines()[3:], "\n")
+}
+
+func TestDetailsShowTheSprintTheItemIsIn(t *testing.T) {
+	issue := detailedIssue()
+	issue.Raw = map[string]any{sprintField: []any{
+		sprint("ENG Sprint 13", "closed"), sprint("ENG Sprint 14", "active"),
+	}}
+	client := &fakeClient{issues: []jira.Issue{issue}}
+	body := detailsBody(t, client)
+
+	if !strings.Contains(body, "Sprint: ENG Sprint 14") {
+		t.Errorf("the Details tab does not name the active sprint:\n%s", body)
+	}
+	if strings.Contains(body, "Sprint 13") || strings.Contains(body, "(active)") {
+		t.Errorf("the Details tab names more than the sprint the item is in:\n%s", body)
+	}
+	if !contains(client.requestedIssueFields(), sprintField) {
+		t.Errorf("the detail read did not ask for the Sprint field: %v", client.requestedIssueFields())
+	}
+}
+
+func TestDetailsMarkASprintThatIsNotActive(t *testing.T) {
+	tests := []struct {
+		name    string
+		sprints []any
+		want    string
+	}{
+		{"future", []any{sprint("ENG Sprint 13", "closed"), sprint("ENG Sprint 15", "future")}, "Sprint: ENG Sprint 15 (future)"},
+		{"closed", []any{sprint("ENG Sprint 12", "closed"), sprint("ENG Sprint 13", "closed")}, "Sprint: ENG Sprint 13 (closed)"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			issue := detailedIssue()
+			issue.Raw = map[string]any{sprintField: test.sprints}
+			if body := detailsBody(t, &fakeClient{issues: []jira.Issue{issue}}); !strings.Contains(body, test.want) {
+				t.Errorf("the Details tab does not show %q:\n%s", test.want, body)
+			}
+		})
+	}
+}
+
+func TestDetailsOmitTheSprintWhenThereIsNone(t *testing.T) {
+	for name, raw := range map[string]map[string]any{
+		"never in one": nil,
+		"empty field":  {sprintField: []any{}},
+		"null field":   {sprintField: nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			issue := detailedIssue()
+			issue.Raw = raw
+			body := detailsBody(t, &fakeClient{issues: []jira.Issue{issue}})
+			if strings.Contains(body, "Sprint") {
+				t.Errorf("the Details tab shows a sprint for an item in none:\n%s", body)
+			}
+			if !strings.Contains(body, "Labels: time-travel, urgent") {
+				t.Errorf("the Details tab lost the fields after the sprint:\n%s", body)
+			}
+		})
+	}
+}
+
+func TestDetailsShowNoSprintOnASiteWithoutTheField(t *testing.T) {
+	issue := detailedIssue()
+	issue.Raw = map[string]any{sprintField: []any{sprint("ENG Sprint 14", "active")}}
+	var fields []jira.Field
+	for _, f := range siteFields() {
+		if f.ID != sprintField {
+			fields = append(fields, f)
+		}
+	}
+	client := &fakeClient{issues: []jira.Issue{issue}, fields: fields}
+	if body := detailsBody(t, client); strings.Contains(body, "Sprint") {
+		t.Errorf("the Details tab shows a sprint on a site with no Sprint field:\n%s", body)
+	}
+	if contains(client.requestedIssueFields(), sprintField) {
+		t.Errorf("the detail read asked for a field the site does not have: %v", client.requestedIssueFields())
+	}
+}
+
+// A pinned session opens its item before the field metadata has arrived, and
+// the metadata is what names the Sprint field. The item's read waits for it
+// rather than going without, and is still made only once.
+func TestPinnedSessionAsksForTheSprint(t *testing.T) {
+	issue := detailedIssue()
+	issue.Raw = map[string]any{sprintField: []any{sprint("ENG Sprint 14", "active")}}
+	client := &fakeClient{issues: []jira.Issue{issue}}
+	d := newPausedDriver(t, ui.Options{Client: client, Config: testConfig(t, nil), Pin: "ENG-1"})
+	d.flush()
+	d.keys("]")
+
+	if got := client.issueRequests(); len(got) != 1 {
+		t.Errorf("live detail requests = %v, want one", got)
+	}
+	if !contains(client.requestedIssueFields(), sprintField) {
+		t.Errorf("the pinned item's read did not ask for the Sprint field: %v", client.requestedIssueFields())
+	}
+	if view := d.view(); !strings.Contains(view, "Sprint: ENG Sprint 14") {
+		t.Errorf("the pinned item does not show its sprint:\n%s", view)
+	}
+}
+
+func TestPinnedItemIsReadWhenTheMetadataFails(t *testing.T) {
+	client := &fakeClient{issues: []jira.Issue{detailedIssue()}, fieldsErr: errors.New("metadata unavailable")}
+	d := newPausedDriver(t, ui.Options{Client: client, Config: testConfig(t, nil), Pin: "ENG-1"})
+	d.flush()
+	d.keys("]")
+
+	if view := d.view(); !strings.Contains(view, "Key: ENG-1") {
+		t.Errorf("the pinned item was not read once the metadata failed:\n%s", view)
+	}
+	if contains(client.requestedIssueFields(), sprintField) {
+		t.Errorf("the read asked for a Sprint field nothing named: %v", client.requestedIssueFields())
 	}
 }

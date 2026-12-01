@@ -218,10 +218,20 @@ func applyShape(col *Column, id string) {
 // RankField finds the site's Rank field, the custom field Jira's boards order
 // their cards by. It is found by name, as a site's own boards name it; none,
 // or more than one, finds nothing, and the cards keep the query's order.
-func RankField(fields []jira.Field) string {
+func RankField(fields []jira.Field) string { return customFieldNamed(fields, "Rank") }
+
+// SprintField finds the site's Sprint field, the custom field Jira Software
+// records an item's sprints in. Its id differs from site to site, so it is
+// found by name, as RankField finds Rank; none, or more than one, finds
+// nothing, and the detail pane shows no sprint.
+func SprintField(fields []jira.Field) string { return customFieldNamed(fields, "Sprint") }
+
+// customFieldNamed is the id of the one custom field with this name, and
+// empty when there is none or more than one to choose between.
+func customFieldNamed(fields []jira.Field, name string) string {
 	id := ""
 	for _, f := range fields {
-		if !f.Custom || !strings.EqualFold(f.Name, "Rank") {
+		if !f.Custom || !strings.EqualFold(f.Name, name) {
 			continue
 		}
 		if id != "" {
